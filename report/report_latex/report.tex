@@ -1,0 +1,216 @@
+\documentclass[10pt,twocolumn,letterpaper]{article}
+\usepackage[margin=0.75in]{geometry}
+\usepackage{amsmath,amssymb,booktabs,graphicx,hyperref,xcolor,microtype,multirow}
+\usepackage[font=small,labelfont=bf]{caption}
+\hypersetup{colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black}
+\setlength{\parskip}{2pt}
+
+\title{\vspace{-0.6in}Learning to Skim Movie Reviews with Reinforcement Learning:\\ One Budget-Conditioned Policy vs.\ a Family of Fixed-Budget Agents}
+\author{Sanjit Sahu (UIN 737002703) \quad Shubham Singhal (UIN 137002906)\\
+CSCE 642: Deep Reinforcement Learning, Texas A\&M University, Fall 2026\\[3pt]
+\small \textbf{Code:} \url{https://github.com/shubhamsinghaltamu/learning-to-skim-rl} \quad \textbf{Video:} \url{https://youtu.be/ZA33bAeFS1U}}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Neural speed-reading models such as LSTM-Jump use reinforcement learning to decide where to read in a document, but their speed--accuracy trade-off is fixed at training time, so every operating point needs a separately trained model. We reimplement LSTM-Jump on IMDB and train a \emph{budget-conditioned} skimming agent: a single policy that receives a reading cost $\lambda$ as part of its state, with a new $\lambda\sim U[0,1]$ sampled in every episode. We compare it with five separately trained fixed-$\lambda$ agents, with LSTMs that read only the first $N$ words, and with a full-reading LSTM, over 2 seeds with bootstrap confidence intervals. Our LSTM-Jump reproduction matches the full-reading LSTM (83.1\% vs.\ 82.5\%) while reading 70\% of the words, and all learned skimming agents are more accurate than the first-$N$-words LSTMs at equal reading. With the same training budget as one fixed agent, the conditioned PPO agent reads 41\% of each review at $\lambda=0$ and 38\% at $\lambda=1$. With 3$\times$ more training (still less than the 5$\times$ used by the five fixed agents), its reading decreases monotonically with $\lambda$ and it exceeds the fixed agents on their own objective for $\lambda\le0.5$, while the fixed agents together cover a wider range of reading budgets (hypervolume 44.4 vs.\ 40.6). PPO trained the conditioned agent to higher accuracy and with less variation across seeds than REINFORCE.
+\end{abstract}
+
+\section{Introduction and Motivation}
+A standard neural text classifier reads every word before it predicts a label. For long documents much of that reading is unnecessary: the sentiment of a movie review is often clear from a few sentences. Neural ``speed reading'' models such as LSTM-Jump~\cite{yu2017} learn \emph{where} to read: after a short chunk of text the model decides how far to skip ahead or whether to stop and classify. Because these decisions are discrete, they are trained with policy-gradient reinforcement learning (RL)~\cite{williams1992}.
+
+One problem with these models is that the speed--accuracy trade-off is fixed when the model is trained. In LSTM-Jump the reading speed is set by hand-chosen limits (chunk size $R$, maximum jump $K$ and a cap $N$ on the number of jumps); in later work a fixed weight on a reading cost plays the same role~\cite{yu2018,hansen2019,campos2018}. Every operating point therefore needs its own trained model. In deployment the right trade-off can change (e.g.\ with server load or battery level), so we want one model whose reading budget can be changed at test time.
+
+We (i) reimplement LSTM-Jump from scratch on IMDB~\cite{maas2011}, (ii) add an explicit reading cost $\lambda$ to the reward, and (iii) train a single \emph{$\lambda$-conditioned} policy that receives $\lambda$ as an input, similar to universal value functions~\cite{schaul2015} and loss-conditional training~\cite{dosovitskiy2020}. Our main question is:
+\begin{quote}\emph{Can one $\lambda$-conditioned RL policy match a family of separately trained skimming agents across the speed--accuracy curve?}\end{quote}
+Sub-questions are (1) whether the amount read decreases smoothly as $\lambda$ increases, (2) where the conditioned agent loses relative to separately trained agents, and (3) whether PPO~\cite{schulman2017} trains the conditioned agent more stably than REINFORCE. Following the critique of Søgaard~\cite{sogaard2020}, every skimming agent is also compared with a simple baseline: an LSTM that reads only the first $N$ words.
+
+\textbf{Contributions.} We implement LSTM-Jump with REINFORCE and PPO in PyTorch, and train a $\lambda$-conditioned skimming policy and value function over a distribution of reading costs. We compare it with five fixed-$\lambda$ agents, first-$N$-words LSTMs and a full-reading LSTM, using paired bootstrap tests and a hypervolume summary, and we analyse where the conditioned agent performs worse.
+
+\section{Related Work}
+\textbf{RL for text skimming.} LSTM-Jump~\cite{yu2017} reads $R$ tokens, then samples a jump size from a softmax over the LSTM state, and is trained with REINFORCE with a learned baseline. Yu et al.~\cite{yu2018} read in blocks with options to reread, skip or stop, add a FLOP cost to the reward, and found an actor-critic more stable than REINFORCE. LSTM-Shuttle~\cite{fu2018} also allows backward jumps. Structural-Jump-LSTM~\cite{hansen2019} jumps to punctuation boundaries, uses advantage actor-critic with an entropy bonus, and charges a per-word cost normalised by document length, close to our cost term $\lambda f$. In all of these the cost weight or jump budget is fixed at training time.
+
+\textbf{Differentiable skipping.} Skim-RNN~\cite{seo2018} switches between a large and a small RNN cell with a Gumbel-softmax; its speed can be adjusted at test time by a threshold, but the policy was trained at one penalty weight. Skip RNN~\cite{campos2018} learns to skip state updates with a budget loss weighted by a fixed $\lambda$. Adaptive Computation Time~\cite{graves2016} uses a fixed ponder cost $\tau$ and reports sensitivity to it. In all of these methods, each trade-off requires its own trained model.
+
+\textbf{Critiques.} Søgaard~\cite{sogaard2020} argued that speed-reading models should be compared with simple efficient classifiers. We therefore include first-$N$-words LSTMs and report each agent's accuracy gap to that curve at equal reading.
+
+\textbf{Conditioning on a trade-off.} UVFAs~\cite{schaul2015} learn $V(s,g)$ for many goals $g$ with one network. Abels et al.~\cite{abels2019} condition a Q-network on a changing linear weight vector in multi-objective RL; linear scalarisation can only reach the convex hull of achievable trade-offs, which also applies to our reward. YOTO~\cite{dosovitskiy2020} trains one supervised network on a distribution of loss weights given as input. Our conditioned agent applies the same idea to RL for reading: $\pi(a\mid s,\lambda)$ and $V(s,\lambda)$.
+
+\textbf{Course material.} REINFORCE with baseline, actor-critic and the policy-gradient theorem follow Sutton \& Barto~\cite{sutton2018} (Ch.~13); PPO follows~\cite{schulman2017}; our evaluation practice (multiple seeds, confidence intervals) follows Henderson et al.~\cite{henderson2018}.
+
+\section{Problem Formulation: Skimming as an MDP}
+\label{sec:mdp}
+Each review (truncated to 400 words) is one \textbf{episode}; the problem is sequential because where the agent reads next depends on all of its earlier jumps, and the only reward arrives at the end, so credit for each jump must be assigned backwards through the episode.
+
+\textbf{State.} $s_t=[h_t,\ \lambda,\ p_t/L]$, where $h_t\in\mathbb{R}^{128}$ is the LSTM hidden state after all words read so far, $\lambda$ is the reading cost, and $p_t/L$ is the fraction of the review already passed (position over length). The agent never sees skipped words. The state is a learned summary, so the problem is formally partially observed; like LSTM-Jump we treat $s_t$ as the Markov state.
+
+\textbf{Actions.} After each chunk of $R=20$ words the agent chooses $a_t\in\{0,\dots,K\}$ ($K=40$): skip $a_t$ words and read the next chunk ($a_t=0$ means continue reading contiguously), or $a_t=K{+}1$: stop and classify (42 actions).
+
+\textbf{Transitions} are deterministic: $p_{t+1}=p_t+R+a_t$. The episode ends on \emph{stop}, when the position passes the end of the review, or (LSTM-Jump reproduction only) after $N=10$ jumps.
+
+\textbf{Reward.} Zero until the end; then
+\begin{equation}
+r_T=\begin{cases}+1 & \hat y=y\\ -1 & \hat y\ne y\end{cases}\;-\;\lambda f,\qquad f=\frac{\#\text{words read}}{L}.
+\end{equation}
+We use no discounting, so every decision in an episode receives the same return $G$. The LSTM-Jump reproduction uses $\lambda=0$; each fixed agent uses one $\lambda\in\{0,0.1,0.25,0.5,1\}$; the conditioned agent samples $\lambda\sim U[0,1]$ per episode and sees it in its state.
+
+\section{Method}
+\textbf{Reader.} Word embeddings (100-d, vocabulary 20{,}000) feed a 1-layer LSTM with 128 units and a linear classifier on the final hidden state. It is first pretrained on full reviews with cross-entropy.
+
+\textbf{Policy and value.} Two separate MLPs (two hidden layers of 128 tanh units) take $s_t$ and output 42 action logits and a scalar $V(s_t,\lambda)$. Their input $h_t$ is detached from the reader, so RL gradients do not flow into the LSTM; the reader keeps training with cross-entropy on whatever words were read (as in~\cite{yu2017}). This choice keeps the noisy policy gradient from disturbing the classifier and lets PPO reuse a batch without rerunning the LSTM.
+
+\textbf{REINFORCE with baseline}~\cite{williams1992,sutton2018}: $\nabla J\approx\frac{1}{|B|}\sum_t\nabla\log\pi(a_t|s_t)\,(G-V(s_t))$, plus an entropy bonus ($\beta=0.01$) and a squared-error value loss. With a terminal-only reward, $V(s_t,\lambda)$ does all of the credit assignment between decisions; this is why $V$ receives $\lambda$ and the reading position.
+
+\textbf{PPO}~\cite{schulman2017}: the same rollouts, but 4 epochs of 4 minibatches of the clipped surrogate ($\epsilon=0.2$) with advantages $G-V(s_t)$ normalised per batch. Because the classifier changes between batches, the reward is slightly non-stationary, one reason to keep the number of PPO epochs small.
+
+\textbf{Training loop.} For each batch of 64 reviews: run all episodes in parallel (masked batching), take one Adam step on the reader's cross-entropy (lr $3\!\times\!10^{-4}$), then update policy and value (lr $10^{-3}$). At test time the policy acts greedily.
+
+\section{Experimental Setup}
+\label{sec:setup}
+\textbf{Data.} IMDB~\cite{maas2011}: 25{,}000 training and 25{,}000 test reviews, balanced. We hold out a fixed random 2{,}500 training reviews for validation; the vocabulary (20{,}000 most frequent words) is built on the remaining 22{,}500. Text is lower-cased, HTML line breaks removed, and only word tokens kept. Test reviews average 234 words; 13\% exceed the 400-word cap.
+
+\textbf{Methods compared.} All methods use the same reader architecture, vocabulary and split, so their curves are directly comparable (as recommended by~\cite{hansen2019}).
+\begin{itemize}\setlength{\itemsep}{0pt}
+\item \emph{Full LSTM}: reads every word (accuracy reference; also the starting reader of every other method).
+\item \emph{First-$N$-words LSTMs}, $N\in\{50,100,200\}$: the full reader fine-tuned on the first $N$ words only~\cite{sogaard2020}.
+\item \emph{LSTM-Jump reproduction}: REINFORCE with baseline, $\lambda=0$, cap of $N=10$ jumps~\cite{yu2017}.
+\item \emph{Five fixed-$\lambda$ agents}: PPO, $\lambda\in\{0,0.1,0.25,0.5,1\}$, no jump cap.
+\item \emph{One $\lambda$-conditioned agent}: $\lambda\sim U[0,1]$ per episode, trained with PPO and, separately, with REINFORCE; evaluated at $\lambda\in\{0,0.05,\dots,1\}$ and at unseen $\lambda\in\{1.5,2,3\}$.
+\item \emph{Diagnostic}: the conditioned PPO agent trained 3$\times$ longer (4.5 instead of 1.5 epochs).
+\end{itemize}
+Every RL agent gets the same budget (1.5 epochs $\approx$ 33{,}700 episodes), so the five fixed agents together use 5$\times$ the RL compute of one conditioned agent.
+
+\textbf{Metrics.} Test accuracy and mean fraction of each review read, $\bar f$; the objective each agent optimises, $J_\lambda=\mathbb{E}[2\cdot\mathbb{1}(\hat y=y)-1-\lambda f]$; the hypervolume of each method's set of operating points in the (fraction read, accuracy) plane (Section~6); and the accuracy gap to the first-$N$-words curve at equal $\bar f$.
+
+\textbf{Statistics.} Every configuration is run with 2 random seeds (each with its own pretrained reader). We report mean $\pm$ standard deviation over seeds and 95\% bootstrap confidence intervals (2{,}000 resamples of the 25{,}000 test reviews, with per-review outcomes averaged over seeds)~\cite{henderson2018}. Conditioned-vs-fixed comparisons use a \emph{paired} bootstrap over test reviews. With only 2 seeds, the bootstrap intervals capture test-set sampling noise but understate variation across seeds, so we also report the standard deviation over seeds.
+
+\textbf{How parameters were chosen.} Because our compute environment had only 2 CPU cores and no GPU, we did no hyperparameter search; every value was the first one tried. $R=20$, $K=40$, 400-word truncation, 128 LSTM units and $\lambda$ grid come from our proposal. The jump cap $N=10$ is our choice (with $R=20$ it allows at most 220 words). Embedding size 100, vocabulary 20{,}000, Adam learning rates ($10^{-3}$ pretraining and policy, $3\!\times\!10^{-4}$ reader fine-tuning), batch 64, entropy weight 0.01, PPO clip 0.2 with 4 epochs $\times$ 4 minibatches, and gradient clipping (5 reader, 1 policy) are common defaults. Pretraining length (3 epochs, best validation checkpoint), RL length (1.5 epochs), prefix fine-tuning (1 epoch) and the number of seeds (2 instead of the planned 3--5) were set by the compute budget. Pretrained word vectors (GloVe) were planned but could not be downloaded in our environment, so embeddings are learned from scratch.
+
+
+\section{Results}
+\begin{figure}[t]\centering
+\includegraphics[width=\columnwidth]{figures/tradeoff.png}
+\caption{Accuracy vs.\ fraction of each review read on the 25k IMDB test reviews (mean $\pm$ std over 2 seeds). Curves for the conditioned agents trace $\lambda=0\to1$ (right to left); hollow points are unseen $\lambda\in\{1.5,2,3\}$.}
+\label{fig:tradeoff}
+\end{figure}
+
+\begin{table}[t]\centering\small
+\caption{Test accuracy and fraction read (mean $\pm$ std over 2 seeds). CI: 95\% bootstrap interval of accuracy over test reviews.}
+\label{tab:main}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lcccc}\toprule
+Method & $\lambda$ & Acc.\ (\%) & 95\% CI & Read (\%)\\\midrule
+LSTM, all words & -- & 82.5$\pm$0.4 & [82.1, 82.9] & 100\\
+LSTM, first 50 & -- & 74.5$\pm$0.7 & [74.1, 75.0] & 32.3\\
+LSTM, first 100 & -- & 78.6$\pm$0.3 & [78.2, 79.1] & 58.7\\
+LSTM, first 200 & -- & 83.4$\pm$0.9 & [83.0, 83.8] & 86.2\\\midrule
+LSTM-Jump (ours) & 0 & 83.1$\pm$1.7 & [82.7, 83.5] & 69.7$\pm$0.2\\\midrule
+\multirow{5}{*}{Fixed-$\lambda$ (PPO)} & 0 & 82.2$\pm$0.9 & [81.8, 82.6] & 61.5$\pm$2.2\\
+ & 0.1 & 82.3$\pm$0.1 & [81.9, 82.6] & 55.0$\pm$0.6\\
+ & 0.25 & 82.2$\pm$0.0 & [81.8, 82.6] & 51.1$\pm$0.8\\
+ & 0.5 & 79.5$\pm$1.4 & [79.1, 79.9] & 45.2$\pm$11.2\\
+ & 1.0 & 77.8$\pm$0.2 & [77.4, 78.2] & 28.7$\pm$2.1\\\midrule
+\multirow{3}{*}{Cond.\ PPO} & 0 & 80.9$\pm$0.5 & [80.5, 81.3] & 40.6$\pm$0.5\\
+ & 0.25 & 80.6$\pm$0.5 & [80.2, 81.0] & 39.9$\pm$1.1\\
+ & 1.0 & 80.3$\pm$0.7 & [79.8, 80.7] & 38.4$\pm$2.8\\\midrule
+\multirow{3}{*}{Cond.\ REINFORCE} & 0 & 77.3$\pm$0.2 & [76.9, 77.7] & 33.7$\pm$5.7\\
+ & 0.25 & 77.3$\pm$0.3 & [76.9, 77.7] & 33.8$\pm$5.9\\
+ & 1.0 & 77.4$\pm$0.2 & [76.9, 77.8] & 34.0$\pm$6.3\\\midrule
+\multirow{4}{*}{\shortstack[l]{Cond.\ PPO,\\3$\times$ training}} & 0 & 83.0$\pm$1.0 & [82.6, 83.4] & 43.4$\pm$10.7\\
+ & 0.25 & 82.7$\pm$1.1 & [82.3, 83.1] & 41.9$\pm$10.0\\
+ & 1.0 & 82.0$\pm$0.8 & [81.5, 82.3] & 38.3$\pm$7.7\\
+ & 3.0$^*$ & 81.2$\pm$0.2 & [80.8, 81.6] & 34.6$\pm$2.2\\\bottomrule
+\multicolumn{5}{l}{\footnotesize $^*$ $\lambda$ outside the training range. Full grid in \texttt{results/tables.md}.}
+\end{tabular}
+\end{table}
+
+\textbf{LSTM-Jump reproduction.} Our reimplementation reaches 83.1\% accuracy while reading 69.7\% of each review, versus 82.5\% for the same LSTM reading everything (Table~\ref{tab:main}), which meets the ``first result'' target in our proposal (within 1--2 points while reading clearly less). Seed variance is large (81.9\% and 84.3\%). Absolute accuracies are about 5 points below published full-reading LSTMs on IMDB (e.g.\ 88.2\% in~\cite{hansen2019}) because our reader was trained for only 3 epochs without pretrained embeddings; all methods share that reader, so the comparisons remain controlled.
+
+\textbf{Skimming vs.\ reading a prefix.} Every learned agent lies above the first-$N$-words curve (Fig.~\ref{fig:tradeoff}). Interpolating that curve at each agent's fraction read, the accuracy gain is +2.5 points for LSTM-Jump, +3.0 to +4.7 for the fixed-$\lambda$ agents, +4.4 to +5.0 for the conditioned PPO agent and +6.3 to +6.7 for the 3$\times$-trained conditioned agent (conditioned REINFORCE: +1.5 to +2.1). For example, the fixed $\lambda=0.1$ agent equals the full reader (82.3\%) while reading 55\% of the words, whereas the first-100-words LSTM reads 59\% and gets 78.6\%. So, in our setting, the gains from learned skimming are not explained by the simpler prefix baseline proposed by Søgaard~\cite{sogaard2020}.
+
+\textbf{Main question: one conditioned agent vs.\ five fixed agents.} Table~\ref{tab:matched} compares each conditioned agent with the fixed agent trained at the same $\lambda$, on the objective both are trained to maximise. With equal RL training (1.5 epochs each), the conditioned PPO agent is significantly worse at $\lambda\in\{0,0.1,1\}$, tied at 0.25, and better at 0.5 only because the fixed $\lambda=0.5$ agent was unstable (its two seeds read 37\% and 53\%). With 3$\times$ training the conditioned agent beats every fixed agent with $\lambda\le0.5$ (paired 95\% CIs above zero) and is slightly worse at $\lambda=1$ ($-0.014$). With only 2 seeds, the seed-level Welch tests are mostly not significant ($p<0.05$ only at $\lambda=0.25$), so these conclusions rest on the test-set bootstrap and should be read as preliminary.
+
+\begin{table}[t]\centering\small
+\caption{Conditioned minus fixed-$\lambda$ agent at the same $\lambda$: objective $J_\lambda=2\,\text{acc}-1-\lambda\bar f$, accuracy and fraction read (points). Brackets: paired bootstrap 95\% CI over test reviews.}
+\label{tab:matched}
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{llccc}\toprule
+Agent & $\lambda$ & $\Delta J_\lambda$ & $\Delta$acc & $\Delta$read\\\midrule
+\multirow{5}{*}{PPO} & 0 & $-$.027 [$-$.034, $-$.020] & $-$1.4 & $-$20.9\\
+ & 0.1 & $-$.017 [$-$.024, $-$.009] & $-$1.6 & $-$14.7\\
+ & 0.25 & $-$.004 [$-$.011, +.003] & $-$1.6 & $-$11.1\\
+ & 0.5 & +.048 [+.042, +.055] & +0.9 & $-$5.9\\
+ & 1.0 & $-$.049 [$-$.056, $-$.042] & +2.4 & +9.7\\\midrule
+\multirow{5}{*}{\shortstack[l]{PPO,\\3$\times$}} & 0 & +.015 [+.008, +.021] & +0.7 & $-$18.1\\
+ & 0.1 & +.024 [+.016, +.031] & +0.6 & $-$12.2\\
+ & 0.25 & +.033 [+.026, +.040] & +0.5 & $-$9.2\\
+ & 0.5 & +.080 [+.074, +.087] & +2.8 & $-$4.7\\
+ & 1.0 & $-$.014 [$-$.021, $-$.007] & +4.1 & +9.6\\\midrule
+\multirow{5}{*}{REINF.} & 0 & $-$.099 [$-$.106, $-$.091] & $-$4.9 & $-$27.8\\
+ & 0.1 & $-$.077 [$-$.085, $-$.070] & $-$4.9 & $-$21.3\\
+ & 0.25 & $-$.054 [$-$.062, $-$.046] & $-$4.9 & $-$17.3\\
+ & 0.5 & +.010 [+.004, +.018] & $-$2.3 & $-$11.3\\
+ & 1.0 & $-$.063 [$-$.069, $-$.056] & $-$0.5 & +5.3\\\bottomrule
+\end{tabular}
+\end{table}
+
+However, a higher $J_\lambda$ does not mean that the agent covers the whole curve. The fixed agents span 29--62\% reading; the conditioned agents stay within roughly 34--43\% (Fig.~\ref{fig:frac}). We summarise each method's set of operating points by its hypervolume: the area of the (fraction read, accuracy) plane it dominates relative to the reference point (read everything, 50\% accuracy), a standard multi-objective measure~\cite{abels2019}. The five fixed agents score 44.4$\pm$1.4, the 3$\times$ conditioned agent 40.6$\pm$3.9, the equal-budget conditioned PPO agent 38.0$\pm$1.0, the first-$N$ LSTMs 37.9$\pm$0.8 and conditioned REINFORCE 36.3$\pm$2.9 (all $\times100$). \textbf{Answer to the main question:} in our runs one conditioned policy can match or beat separately trained agents at the budgets it actually uses, but it does not reproduce the whole curve: the fixed agents together cover a wider range of reading budgets.
+
+\begin{figure}[t]\centering
+\includegraphics[width=\columnwidth]{figures/frac_vs_lambda.png}
+\caption{Fraction read vs.\ the $\lambda$ given at test time (mean $\pm$ std over 2 seeds). Fixed agents are each evaluated at their own $\lambda$.}
+\label{fig:frac}
+\end{figure}
+
+\textbf{Sub-question 1: does reading decrease smoothly with $\lambda$?} Only weakly. Spearman correlations between $\lambda$ and fraction read are $-0.99$ and $-0.08$ for the two seeds of the equal-budget PPO agent, $+0.43$ and $-0.08$ for REINFORCE, and $-0.96$ and $-1.00$ for the 3$\times$ PPO agent. So longer training makes the response monotonic in both seeds, but it stays small: from $\lambda=0$ to 1 the 3$\times$ agent's reading falls from 35.8\% to 32.9\% (seed 0) and from 51.0\% to 43.7\% (seed 1), while separately trained agents fall from 61.5\% to 28.7\%. For unseen $\lambda\in\{1.5,2,3\}$ (stretch goal) the 3$\times$ agent keeps reading less (34.6\% at $\lambda=3$) with a modest accuracy loss (81.2\%), i.e.\ it extrapolates in the right direction, like the UVFA results on unseen goals~\cite{schaul2015}, but again only weakly.
+
+\textbf{Sub-question 2: where does the conditioned agent lose?} At the extremes. At low $\lambda$ it reads 12--21 points less than the fixed agent; with equal training this costs 1.4--1.6 accuracy points, with 3$\times$ training it costs nothing (the extra reading of the fixed agents buys no accuracy). At $\lambda=1$ it reads $\approx$10 points \emph{more} than the fixed agent and loses on $J_1$ despite higher accuracy. The conditioned agent behaves like a compromise policy tuned for the middle of the $\lambda$ range.
+
+\begin{figure*}[t]\centering
+\includegraphics[width=0.8\textwidth]{figures/learning_curves.png}\\[2pt]
+\includegraphics[width=0.8\textwidth]{figures/reading_maps.png}
+\caption{Top: validation objective of the conditioned agent during training at three values of $\lambda$ (thin lines: seeds). Bottom: words read (blue) by the conditioned PPO agent (seed 0, equal budget) on 12 test reviews at $\lambda=0,0.25,1$: the agent stops early on some reviews and reads others to the end, but its behaviour changes little with $\lambda$.}
+\label{fig:curves}
+\end{figure*}
+
+\textbf{Sub-question 3: PPO vs.\ REINFORCE.} With identical rollouts, budgets and networks, PPO trained the conditioned agent to 80.3--80.9\% accuracy versus 77.3--77.4\% for REINFORCE (Table~\ref{tab:main}), and its objective varied less across seeds (mean seed std of $J_\lambda$ over the $\lambda$ grid: 0.008 vs.\ 0.018). REINFORCE's two seeds also converged to quite different reading levels (37.7\% vs.\ 29.7\%), and its policy did not respond to $\lambda$ at all. Its learning curves (Fig.~\ref{fig:curves}, top) are higher mainly at $\lambda=1$, where reading little is rewarded and its low-reading policy fits well. This agrees with the finding of~\cite{yu2018} that a critic-based method is more stable than REINFORCE for skimming, but with 2 seeds the result is not conclusive.
+
+
+\section{Discussion: Merits and Deficiencies}
+\textbf{Why does the conditioned agent respond weakly to $\lambda$?} With a terminal reward of $\pm1$, a misclassification costs 2 while the reading cost is at most $\lambda\bar f\approx0.4$; the $\lambda$-dependent part of the return is small next to the noise from correctness. Policy-gradient updates must also learn an interaction between $\lambda$ (one scalar input) and a 128-dimensional state, from returns whose scale changes from episode to episode, as we expected in our literature survey. As in YOTO~\cite{dosovitskiy2020}, the conditioning signal probably needs more capacity (e.g.\ FiLM-style modulation, or feeding $\lambda$ to every layer) and more training; our 3$\times$ run supports the second point. In addition, $\lambda$ changes which states the agent visits, so data for different $\lambda$ come from different distributions; in supervised loss-conditional training this problem does not exist. Finally, linear scalarisation can only reach the convex hull of achievable trade-offs~\cite{abels2019}, for both the conditioned and the fixed agents.
+
+\textbf{Merits.} (i) The MDP is simple and sequential, and our batched implementation makes RL episodes about as cheap as supervised reading (2--3 CPU minutes per agent). (ii) All methods share the reader, data and split, so differences come from the reading policy, and we compare against the prefix baseline that critiques of speed reading ask for. (iii) One conditioned model with 3$\times$ training (60\% of the compute of the five-agent family) beat the fixed agents on their own objectives over most of the $\lambda$ range. (iv) Per-review paired bootstrap tests and the hypervolume make the comparison quantitative rather than visual.
+
+\textbf{Deficiencies.} (i) \emph{Only 2 seeds} (we planned 3--5), and several runs (fixed $\lambda=0.5$, 3$\times$ conditioned) differ a lot between seeds; bootstrap CIs over test reviews understate this, and seed-level tests are mostly not significant~\cite{henderson2018}. (ii) The reader is undertrained (82.5\% vs.\ $\approx$88\% in the literature) and uses no pretrained embeddings; conclusions may change with a stronger reader. (iii) No hyperparameter tuning: different learning rates, entropy weights or advantage normalisation could change the REINFORCE results in particular. (iv) The prefix baselines were fine-tuned for one epoch from the full reader rather than trained from scratch. (v) The 3$\times$ conditioned agent gets more training than each fixed agent, so the equal-budget comparison is the strict one, and there it loses. (vi) We report fraction of words read, not wall-clock time; our batched implementation does not translate fewer words into proportionally faster inference. (vii) We did not run the AG News stretch goal.
+
+\textbf{Future work.} Stronger conditioning (FiLM, $\lambda$ curriculum, sampling $\lambda$ from a wider or log-uniform range), reward shaping that puts correctness and cost on comparable scales, more seeds, and a GloVe-initialised reader.
+
+\section{Conclusion}
+We reproduced LSTM-Jump on IMDB and showed that learned skimming beats reading a prefix at equal reading (by up to 6.7 accuracy points). A single $\lambda$-conditioned policy, given enough training, matched or beat separately trained agents on their own objectives for $\lambda\le0.5$, but it reacted only weakly to $\lambda$ and covered a much narrower range of reading budgets than a family of fixed agents. PPO was clearly better than REINFORCE for training it. Making a single policy span the whole speed--accuracy curve remains open; our results suggest that the conditioning signal, not the RL algorithm alone, is the bottleneck.
+
+
+\section{Code, Data and Attribution}
+All code was written for this project in PyTorch; no code was copied from other repositories. The model, MDP, reward and algorithms follow the cited papers (LSTM-Jump~\cite{yu2017}, REINFORCE~\cite{williams1992}, PPO~\cite{schulman2017}). The IMDB data~\cite{maas2011} were downloaded from a public GitHub mirror of the original 25k/25k split (\texttt{laxmimerit/IMDB-Movie-Reviews-Large-Dataset-50k}), because the official host was not reachable from our compute environment. Python libraries: PyTorch, NumPy, SciPy, pandas, matplotlib. \textbf{AI assistance:} The original proposal and design were ours. We used Claude to help debug the code and fix errors. We then ran experiments and drafted the final report.
+
+\small
+\begin{thebibliography}{99}\setlength{\itemsep}{0pt}
+\bibitem{abels2019} A.~Abels, D.~M. Roijers, T.~Lenaerts, A.~Nowé, D.~Steckelmacher. Dynamic weights in multi-objective deep reinforcement learning. \emph{ICML}, PMLR 97, pp.~11--20, 2019.
+\bibitem{campos2018} V.~Campos, B.~Jou, X.~Giró-i-Nieto, J.~Torres, S.-F. Chang. Skip RNN: Learning to skip state updates in recurrent neural networks. \emph{ICLR}, 2018.
+\bibitem{dosovitskiy2020} A.~Dosovitskiy, J.~Djolonga. You only train once: Loss-conditional training of deep networks. \emph{ICLR}, 2020.
+\bibitem{fu2018} T.-J. Fu, W.-Y. Ma. Speed reading: Learning to read forbackward via shuttle. \emph{EMNLP}, 2018.
+\bibitem{graves2016} A.~Graves. Adaptive computation time for recurrent neural networks. arXiv:1603.08983, 2016.
+\bibitem{hansen2019} C.~Hansen, C.~Hansen, S.~Alstrup, J.~G. Simonsen, C.~Lioma. Neural speed reading with Structural-Jump-LSTM. \emph{ICLR}, 2019.
+\bibitem{henderson2018} P.~Henderson, R.~Islam, P.~Bachman, J.~Pineau, D.~Precup, D.~Meger. Deep reinforcement learning that matters. \emph{AAAI}, 2018.
+\bibitem{maas2011} A.~L. Maas, R.~E. Daly, P.~T. Pham, D.~Huang, A.~Y. Ng, C.~Potts. Learning word vectors for sentiment analysis. \emph{ACL-HLT}, pp.~142--150, 2011.
+\bibitem{schaul2015} T.~Schaul, D.~Horgan, K.~Gregor, D.~Silver. Universal value function approximators. \emph{ICML}, PMLR 37, pp.~1312--1320, 2015.
+\bibitem{schulman2017} J.~Schulman, F.~Wolski, P.~Dhariwal, A.~Radford, O.~Klimov. Proximal policy optimization algorithms. arXiv:1707.06347, 2017.
+\bibitem{seo2018} M.~Seo, S.~Min, A.~Farhadi, H.~Hajishirzi. Neural speed reading via Skim-RNN. \emph{ICLR}, 2018.
+\bibitem{sogaard2020} A.~Søgaard. Neural speed reading audited. \emph{Findings of EMNLP}, pp.~148--153, 2020.
+\bibitem{sutton2018} R.~S. Sutton, A.~G. Barto. \emph{Reinforcement Learning: An Introduction}, 2nd ed. MIT Press, 2018.
+\bibitem{williams1992} R.~J. Williams. Simple statistical gradient-following algorithms for connectionist reinforcement learning. \emph{Machine Learning}, 8(3--4):229--256, 1992.
+\bibitem{yu2017} A.~W. Yu, H.~Lee, Q.~V. Le. Learning to skim text. \emph{ACL}, pp.~1880--1890, 2017.
+\bibitem{yu2018} K.~Yu, Y.~Liu, A.~G. Schwing, J.~Peng. Fast and accurate text classification: Skimming, rereading and early stopping. \emph{ICLR Workshop}, 2018.
+\end{thebibliography}
+\end{document}
